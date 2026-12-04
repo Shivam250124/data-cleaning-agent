@@ -6,23 +6,17 @@ import pandas as pd
 import numpy as np
 
 
-def compute_score(current: pd.DataFrame, target: pd.DataFrame) -> float:
+def compute_score_breakdown(current: pd.DataFrame, target: pd.DataFrame) -> tuple[float, float, float, float]:
     """
-    Compute a similarity score between the current and target DataFrames.
+    Compute total score and (row_score, null_score, cell_score) between
+    the current and target DataFrames.
 
-    Strict scoring that penalizes:
-    - Wrong row count (duplicates not removed)
-    - Missing values not filled
-    - Whitespace not stripped
-    - Wrong data types
-    - Cell value mismatches
-
-    Returns a float in [0.0, 1.0].
+    Returns (total_score, row_score, null_score, cell_score), each in [0.0, 1.0].
     """
     if current.empty and target.empty:
-        return 1.0
+        return 1.0, 1.0, 1.0, 1.0
     if current.empty or target.empty:
-        return 0.0
+        return 0.0, 0.0, 0.0, 0.0
 
     current_rows = len(current)
     target_rows = len(target)
@@ -76,7 +70,73 @@ def compute_score(current: pd.DataFrame, target: pd.DataFrame) -> float:
             cell_score = matching_cells / total_cells
 
     score = 0.20 * row_score + 0.20 * null_score + 0.60 * cell_score
-    return float(max(0.0, min(1.0, score)))
+    total = float(max(0.0, min(1.0, score)))
+    return total, float(row_score), float(null_score), float(cell_score)
+
+
+def compute_score(current: pd.DataFrame, target: pd.DataFrame) -> float:
+    """
+    Compute a similarity score between the current and target DataFrames.
+
+    Strict scoring that penalizes:
+    - Wrong row count (duplicates not removed)
+    - Missing values not filled
+    - Whitespace not stripped
+    - Wrong data types
+    - Cell value mismatches
+
+    Returns a float in [0.0, 1.0].
+    """
+    return compute_score_breakdown(current, target)[0]
+
+
+def compute_intrinsic_score_breakdown(
+    current: pd.DataFrame,
+    initial: pd.DataFrame,
+) -> tuple[float, float, float, float]:
+    """
+    Reference-free data quality score for custom uploaded CSVs (no ground truth).
+
+    Uses the same 20% / 20% / 60% weighting:
+    - row_score (20%): duplicate-free ratio penalized if non-duplicate rows were lost
+    - null_score (20%): completeness (1 - null cell ratio)
+    - cell_score (60%): formatting cleanliness (non-null, trimmed strings, non-empty)
+    """
+    if current.empty:
+        return 0.0, 0.0, 0.0, 0.0
+
+    current_rows = len(current)
+    unique_rows = len(current.drop_duplicates())
+    initial_unique = max(len(initial.drop_duplicates()), 1) if not initial.empty else 1
+
+    unique_ratio = unique_rows / max(current_rows, 1)
+    retention = min(1.0, current_rows / initial_unique)
+    row_score = max(0.0, min(1.0, unique_ratio * retention))
+
+    total_cells = max(current.size, 1)
+    total_nulls = int(current.isnull().sum().sum())
+    null_score = max(0.0, min(1.0, 1.0 - total_nulls / total_cells))
+
+    clean_cells = 0
+    for col in current.columns:
+        series = current[col]
+        if pd.api.types.is_object_dtype(series) or pd.api.types.is_string_dtype(series):
+            non_null = series.dropna()
+            for val in non_null:
+                s = str(val)
+                if s != "" and s == s.strip():
+                    clean_cells += 1
+        else:
+            clean_cells += int(series.notna().sum())
+
+    cell_score = max(0.0, min(1.0, clean_cells / total_cells))
+    total = float(max(0.0, min(1.0, 0.20 * row_score + 0.20 * null_score + 0.60 * cell_score)))
+    return total, float(row_score), float(null_score), float(cell_score)
+
+
+def compute_intrinsic_score(current: pd.DataFrame, initial: pd.DataFrame) -> float:
+    """Return total reference-free quality score in [0.0, 1.0] for custom CSVs."""
+    return compute_intrinsic_score_breakdown(current, initial)[0]
 
 
 def _values_match_strict(val1, val2) -> bool:
